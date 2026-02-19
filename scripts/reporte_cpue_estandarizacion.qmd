@@ -1,0 +1,360 @@
+---
+title: "Estandarización de CPUE — *Jasus frontalis*"
+subtitle: "Archipiélago Juan Fernández, 2006–2025"
+date: today
+date-format: "DD MMMM YYYY"
+lang: es
+format:
+  docx:
+    toc: true
+    toc-depth: 3
+    toc-title: "Tabla de contenidos"
+    number-sections: true
+    fig-width: 7
+    fig-height: 5
+    fig-dpi: 300
+execute:
+  echo: false
+  warning: false
+  message: false
+---
+
+```{r setup}
+library(tidyverse)
+library(knitr)
+library(flextable)
+
+# Datos
+dat_RCSC <- read.csv("../inputs/clean/langosta_RCSC.csv") |> 
+  mutate(
+    year_season   = as.factor(year_season),
+    temporada_cod = as.factor(temporada_cod),
+    Mat_Bote      = as.factor(Mat_Bote),
+    Zona          = as.factor(Zona)
+  )
+
+dat_AS <- read.csv("../inputs/clean/langosta_AS.csv") |> 
+  mutate(
+    year_season   = as.factor(year_season),
+    temporada_cod = as.factor(temporada_cod),
+    Mat_Bote      = as.factor(Mat_Bote),
+    Zona          = as.factor(Zona)
+  )
+
+# Tablas
+comp_RCSC     <- read.csv("../outputs/modelos/tablas/comparacion_RCSC.csv")
+comp_AS       <- read.csv("../outputs/modelos/tablas/comparacion_AS.csv")
+resumen_RCSC  <- read.csv("../outputs/modelos/tablas/resumen_celdas_RCSC.csv")
+resumen_AS    <- read.csv("../outputs/modelos/tablas/resumen_celdas_AS.csv")
+justif        <- read.csv("../outputs/modelos/tablas/justificacion_distribucion.csv")
+tabla_final   <- read.csv("../outputs/modelos/tablas/resumen_modelos_finales.csv")
+cpue_est_RCSC <- read.csv("../outputs/modelos/indices/indice_RCSC.csv")
+cpue_est_AS   <- read.csv("../outputs/modelos/indices/indice_AS.csv")
+
+# Función tabla
+tabla_ft <- function(df, caption = NULL) {
+  flextable(df) |> 
+    theme_booktabs() |> 
+    autofit() |> 
+    set_caption(caption)
+}
+
+# ==============================================================================
+# Variables para texto inline
+# ==============================================================================
+
+# Capturas
+tot_min_RCSC  <- min(dat_RCSC$Total)
+tot_max_RCSC  <- max(dat_RCSC$Total)
+tot_min_AS    <- min(dat_AS$Total)
+tot_max_AS    <- max(dat_AS$Total)
+pct_bajo_RCSC <- round(mean(dat_RCSC$Total <= 10) * 100, 1)
+pct_bajo_AS   <- round(mean(dat_AS$Total   <= 10) * 100, 1)
+
+# Dispersiones (columnas 6 y 7 de justif)
+disp_gamma_RCSC <- justif[1, 6]
+disp_gamma_AS   <- justif[2, 6]
+disp_nb_RCSC    <- justif[1, 7]
+disp_nb_AS      <- justif[2, 7]
+
+# Delta AIC
+delta_aic_RCSC <- round(comp_RCSC$Delta_AIC[2], 0)
+delta_aic_AS   <- round(comp_AS$Delta_AIC[2], 0)
+
+# Concentración flota — redondeo consistente con tabla
+pct_top5_AS <- dat_AS |> count(Mat_Bote) |> arrange(desc(n)) |>
+  mutate(pct = round(n/sum(n)*100, 1)) |> head(5) |>
+  summarise(s = sum(pct)) |> pull(s)
+
+pct_top5_RCSC <- dat_RCSC |> count(Mat_Bote) |> arrange(desc(n)) |>
+  mutate(pct = round(n/sum(n)*100, 1)) |> head(5) |>
+  summarise(s = sum(pct)) |> pull(s)
+
+# CPUE rango botes dominantes AS
+cpue_botes_AS <- dat_AS |> 
+  group_by(Mat_Bote) |> 
+  summarise(n = n(), cpue = round(mean(CPUE_total), 1), .groups = "drop") |> 
+  arrange(desc(n)) |> head(5)
+cpue_min_top5_AS <- min(cpue_botes_AS$cpue)
+cpue_max_top5_AS <- max(cpue_botes_AS$cpue)
+```
+
+# Introducción
+
+Este documento describe la metodología y resultados de la estandarización del índice de captura por unidad de esfuerzo (CPUE) de langosta de Juan Fernández (*Jasus frontalis*) para los subsistemas Robinson Crusoe–Santa Clara (RCSC) y Alejandro Selkirk (AS), utilizando datos de bitácoras de pesca del período 2006–2025.
+
+La CPUE nominal —calculada como el cociente entre capturas y número de trampas— refleja tanto los cambios en abundancia del recurso como la variabilidad en la eficiencia de pesca entre embarcaciones, zonas y períodos estacionales. La estandarización busca remover estos efectos para obtener un índice que refleje de forma más fidedigna los cambios en la abundancia relativa a lo largo del tiempo.
+
+# Datos
+
+## Fuente y estructura
+
+Los datos provienen de las bitácoras de pesca electrónicas del sistema de monitoreo de la pesquería. Cada registro corresponde a una trampa individual con información de captura (individuos comerciales y no comerciales), embarcación, zona y fecha.
+
+## Preparación y filtros
+
+Los datos crudos fueron agregados a nivel de viaje —una fila por salida de pesca identificada por código de embarque— asignando a cada viaje la zona donde se concentró el mayor número de trampas (*zona dominante*). Este criterio evita la pseudo-replicación que ocurre al desagregar por zona, dado que un mismo viaje puede operar en múltiples zonas en un solo día.
+
+Se aplicaron los siguientes filtros:
+
+- Meses válidos: octubre–diciembre (Período 1: Oct-Dic) y enero–mayo (Período 2: Ene-May)
+- Viajes con más de 5 trampas
+- Viajes con CPUE > 0
+
+```{r tabla-datos}
+data.frame(
+  Subsistema                = c("RCSC", "AS"),
+  N_viajes                  = c(nrow(dat_RCSC), nrow(dat_AS)),
+  N_temporadas              = c(n_distinct(dat_RCSC$year_season),
+                                 n_distinct(dat_AS$year_season)),
+  N_embarcaciones           = c(n_distinct(dat_RCSC$Mat_Bote),
+                                 n_distinct(dat_AS$Mat_Bote)),
+  N_zonas                   = c(n_distinct(dat_RCSC$Zona),
+                                 n_distinct(dat_AS$Zona)),
+  Captura_mediana_ind       = c(median(dat_RCSC$Total),
+                                 median(dat_AS$Total)),
+  CPUE_mediana_ind_trampa   = c(round(median(dat_RCSC$CPUE_total), 2),
+                                 round(median(dat_AS$CPUE_total), 2)),
+  check.names = FALSE
+) |> tabla_ft("Resumen de datos por subsistema tras aplicacion de filtros.")
+```
+
+## Estructura temporal
+
+La pesquería opera en dos períodos estacionales dentro de cada temporada anual:
+
+- **Período 1 (Oct-Dic):** inicio de temporada, meses de octubre a diciembre.
+- **Período 2 (Ene-May):** continuación de temporada, meses de enero a mayo del año siguiente.
+
+Cada temporada se identifica por el año de inicio (e.g., temporada 2010 abarca Oct-Dic 2010 y Ene-May 2011).
+
+```{r fig-representatividad, fig.cap="Numero de viajes por ano y periodo. La linea punteada indica el umbral minimo de 30 viajes para estimacion confiable de parametros."}
+knitr::include_graphics("../outputs/modelos/diagnosticos/representatividad.png")
+```
+
+```{r tabla-celdas-bajas}
+bind_rows(resumen_RCSC, resumen_AS) |> 
+  filter(n_viajes < 30) |> 
+  select(Isla, year_season, temporada_label, n_viajes, n_botes) |> 
+  arrange(Isla, year_season) |> 
+  rename(Subsistema = Isla,
+         Temporada  = year_season,
+         Periodo    = temporada_label,
+         N_viajes   = n_viajes,
+         N_botes    = n_botes) |> 
+  tabla_ft("Celdas con baja representatividad (menos de 30 viajes).")
+```
+
+## Concentración del esfuerzo por embarcación
+
+```{r tabla-flota}
+flota_AS <- dat_AS |> 
+  count(Mat_Bote) |> arrange(desc(n)) |>
+  mutate(pct = round(n/sum(n)*100, 1), pct_acum = cumsum(pct)) |>
+  head(5) |> mutate(Subsistema = "AS")
+
+flota_RCSC <- dat_RCSC |> 
+  count(Mat_Bote) |> arrange(desc(n)) |>
+  mutate(pct = round(n/sum(n)*100, 1), pct_acum = cumsum(pct)) |>
+  head(5) |> mutate(Subsistema = "RCSC")
+
+bind_rows(flota_RCSC, flota_AS) |> 
+  select(Subsistema, Mat_Bote, n, pct, pct_acum) |> 
+  rename(Matricula     = Mat_Bote,
+         N_viajes      = n,
+         Pct_esfuerzo  = pct,
+         Pct_acumulado = pct_acum) |> 
+  tabla_ft("Top 5 embarcaciones por subsistema segun participacion en el esfuerzo total.")
+```
+
+La flota de AS presenta mayor concentración del esfuerzo: los 5 botes más activos representan el `r pct_top5_AS`% del esfuerzo total, con CPUE promedio que varía entre `r cpue_min_top5_AS` y `r cpue_max_top5_AS` ind/trampa entre embarcaciones. En RCSC la flota es más diversa, con el top 5 representando el `r pct_top5_RCSC`% del esfuerzo. Esta heterogeneidad en eficiencia entre embarcaciones justifica el uso de efectos aleatorios por embarcación en el modelado.
+
+# Metodología de estandarización
+
+## Marco conceptual
+
+Se ajustaron Modelos Aditivos Generalizados (GAM) mediante la función `bam()` del paquete `mgcv` en R (Wood, 2017), incluyendo embarcaciones y zonas de pesca como efectos aleatorios. El índice estandarizado se obtiene mediante medias marginales estimadas (*emmeans*), marginalizando sobre los efectos de embarcación y zona para obtener la CPUE correspondiente a condiciones promedio de la flota.
+
+## Justificación de la familia distribucional
+
+### Tipo de dato
+
+Las capturas corresponden a **conteos de individuos** (valores enteros), con rangos de `r tot_min_RCSC`–`r tot_max_RCSC` ind/viaje en RCSC y `r tot_min_AS`–`r tot_max_AS` ind/viaje en AS. En RCSC el `r pct_bajo_RCSC`% de los viajes registra 10 o menos individuos, mientras que en AS este porcentaje es del `r pct_bajo_AS`%. El carácter discreto de los datos orienta la selección hacia distribuciones de conteo en lugar de distribuciones continuas como la Gamma o log-normal.
+
+### Cálculo del ratio de dispersión de Pearson
+
+El ratio de dispersión de Pearson se define como:
+
+$$\phi = \frac{\sum_{i=1}^{n} r_{P,i}^2}{gl_{residual}}$$
+
+donde los residuales de Pearson son:
+
+$$r_{P,i} = \frac{y_i - \hat{\mu}_i}{\sqrt{V(\hat{\mu}_i)}}$$
+
+La función de varianza $V(\mu)$ depende de la familia distribucional:
+
+- **Gamma:** $V(\mu) = \mu^2$
+- **Binomial Negativa:** $V(\mu) = \mu + \mu^2/\theta$
+
+Un ratio $\phi \approx 1$ indica que la familia distribucional captura correctamente la variabilidad de los datos. Valores $\phi >> 1$ indican sobredispersión — la función de varianza subestima la variabilidad real, lo que sesga los errores estándar y los intervalos de confianza.
+
+### Diagnóstico de sobredispersión
+
+Se ajustó un modelo Gamma sobre la CPUE como variable respuesta para evaluar la sobredispersión. Los ratios de dispersión de Pearson obtenidos fueron:
+
+```{r tabla-dispersion}
+data.frame(
+  Subsistema       = c("RCSC", "AS"),
+  Dispersion_Gamma = c(disp_gamma_RCSC, disp_gamma_AS),
+  Dispersion_NB    = c(disp_nb_RCSC,    disp_nb_AS),
+  Reduccion        = paste0(round((1 - c(disp_nb_RCSC, disp_nb_AS) /
+                                      c(disp_gamma_RCSC, disp_gamma_AS))*100, 1), "%"),
+  check.names = FALSE
+) |> tabla_ft("Comparacion de dispersion entre familia Gamma y Binomial Negativa.")
+```
+
+La familia Gamma muestra sobredispersión severa en RCSC (ratio = `r disp_gamma_RCSC`) y moderada en AS (ratio = `r disp_gamma_AS`), confirmando que no es la familia apropiada para estos datos.
+
+### Binomial Negativa como solución
+
+La distribución Binomial Negativa es la extensión natural de la distribución de Poisson para datos de conteo sobredispersos, incorporando un parámetro adicional $\theta$ que controla el grado de sobredispersión. Al ajustar los modelos con familia Binomial Negativa, los ratios de dispersión se reducen a valores cercanos a 1 en ambos subsistemas (`r disp_nb_RCSC` en RCSC y `r disp_nb_AS` en AS), confirmando que esta familia captura adecuadamente la variabilidad de los datos.
+
+### Incorporación del esfuerzo como offset
+
+El esfuerzo de pesca (número de trampas) se incorpora como *offset* en la escala logarítmica (Maunder & Punt, 2004):
+
+$$\log(\mu_i) = \log(\text{trampas}_i) + \eta_i$$
+
+donde $\eta_i$ es el predictor lineal del modelo. Este enfoque trata el esfuerzo como exactamente conocido y garantiza que la predicción con esfuerzo estándar de 1 trampa equivale directamente a la CPUE estandarizada.
+
+## Modelos candidatos
+
+Se ajustaron 5 modelos candidatos para cada subsistema con familia Binomial 
+Negativa, variando la estructura del efecto temporal. Todos comparten la 
+misma estructura base:
+```r
+Total ~ offset(log(traps)) +
+        s(Mat_Bote, bs = "re") +
+        s(Zona, bs = "re") +
+        [efecto temporal]
+```
+
+| Modelo | Efecto temporal | Función | Método |
+|--------|----------------|---------|--------|
+| M1 | `year_season * temporada_cod` | `gam()` | REML |
+| M2 | `year_season * temporada_cod` (sin zona) | `gam()` | fREML |
+| M3 | `year_season + temporada_cod` | `bam()` | fREML |
+| M4 | `s(year_numeric, bs="tp", k=10) + temporada_cod` | `bam()` | fREML |
+| M5 | `s(year_numeric, by=temporada_cod, bs="tp", k=10)` | `bam()` | fREML |
+
+## Selección de modelos
+
+```{r fig-aic, fig.cap="Comparacion de modelos candidatos mediante Delta AIC. El modelo seleccionado (M1) se muestra en azul."}
+knitr::include_graphics("../outputs/modelos/diagnosticos/comparacion_aic.png")
+```
+
+```{r tabla-comp-rcsc}
+comp_RCSC |> 
+  select(Modelo, AIC, dispersion, Delta_AIC) |> 
+  mutate(AIC = round(AIC, 1)) |> 
+  rename(Dispersion = dispersion) |> 
+  tabla_ft("Comparacion de modelos candidatos — RCSC.")
+```
+
+```{r tabla-comp-as}
+comp_AS |> 
+  select(Modelo, AIC, dispersion, Delta_AIC) |> 
+  mutate(AIC = round(AIC, 1)) |> 
+  rename(Dispersion = dispersion) |> 
+  tabla_ft("Comparacion de modelos candidatos — AS.")
+```
+
+En ambos subsistemas se seleccionó **M1** (interacción año×período + efectos aleatorios de embarcación y zona) como modelo final. En RCSC el ΔAIC respecto al siguiente modelo es de `r delta_aic_RCSC` puntos, lo que constituye evidencia decisiva. En AS el ΔAIC es de `r delta_aic_AS` puntos. El uso del mismo modelo en ambos subsistemas garantiza consistencia metodológica y permite comparaciones directas entre islas.
+
+# Diagnósticos
+
+```{r fig-diag-rcsc, fig.cap="Diagnosticos del modelo seleccionado — RCSC (M1: interaccion + bote + zona, NB)."}
+knitr::include_graphics("../outputs/modelos/diagnosticos/diag_RCSC.png")
+```
+
+```{r fig-diag-as, fig.cap="Diagnosticos del modelo seleccionado — AS (M1: interaccion + bote + zona, NB)."}
+knitr::include_graphics("../outputs/modelos/diagnosticos/diag_AS.png")
+```
+
+```{r tabla-diagnosticos}
+estadisticos_diag <- read.csv("../outputs/modelos/tablas/estadisticos_diagnostico.csv")
+
+estadisticos_diag |> 
+  mutate(
+    Media_resid = round(Media_resid, 3),
+    SD_resid    = round(SD_resid,    3),
+    Pct_resid_2 = round(Pct_resid_2, 1),
+    Pct_resid_3 = round(Pct_resid_3, 1)
+  ) |> 
+  tabla_ft("Estadisticos de diagnostico de los modelos seleccionados.")
+```
+
+Los modelos presentan dispersión cercana a 1, residuales con media próxima a cero y desviación estándar ~1, lo que es consistente con residuales de devianza bien calibrados. El porcentaje de residuales con valor absoluto mayor a 2 (~5%) es coherente con la distribución esperada bajo el modelo correcto.
+
+# Resultados
+
+## Índice de abundancia estandarizado
+
+```{r fig-indice-panel, fig.cap="Indices de CPUE estandarizados para RCSC y AS. Linea solida: indice GAM estandarizado con intervalo de confianza al 95%. Linea punteada: CPUE nominal.", fig.height=8}
+knitr::include_graphics("../outputs/modelos/indices/indice_panel.png")
+```
+
+## Tendencias principales
+
+```{r tabla-tendencias}
+bind_rows(
+  cpue_est_RCSC |> mutate(Isla = "RCSC"),
+  cpue_est_AS   |> mutate(Isla = "AS")
+) |> 
+  group_by(Isla, temporada_label) |> 
+  summarise(
+    CPUE_inicio             = round(CPUE_est[year_num == min(year_num)], 2),
+    CPUE_maxima             = round(max(CPUE_est), 2),
+    Anio_maximo             = year_num[which.max(CPUE_est)],
+    CPUE_final              = round(CPUE_est[year_num == max(year_num)], 2),
+    Cambio_desde_maximo_pct = round((CPUE_est[year_num == max(year_num)] /
+                                       max(CPUE_est) - 1)*100, 1),
+    .groups = "drop"
+  ) |> 
+  rename(Subsistema = Isla, Periodo = temporada_label) |> 
+  tabla_ft("Tendencias del indice estandarizado por subsistema y periodo.")
+```
+
+## Efecto de la estandarización
+
+La corrección introducida por el modelo es más pronunciada en AS que en RCSC, lo que refleja diferencias estructurales entre las flotas. En AS los 5 botes más activos concentran el `r pct_top5_AS`% del esfuerzo y presentan heterogeneidad importante en eficiencia de captura (CPUE promedio entre `r cpue_min_top5_AS` y `r cpue_max_top5_AS` ind/trampa). El modelo remueve este efecto al marginalizar sobre la embarcación promedio, resultando en un índice estandarizado inferior a la CPUE nominal en años donde operaron predominantemente los botes más eficientes.
+
+En RCSC, donde la flota es más diversa (top 5 = `r pct_top5_RCSC`% del esfuerzo), la corrección es menor y la CPUE nominal es una aproximación más cercana al índice estandarizado.
+
+Ambos subsistemas muestran una tendencia decreciente sostenida desde los máximos históricos registrados entre 2008 y 2012.
+
+# Referencias
+
+Maunder, M.N. & Punt, A.E. (2004). Standardizing catch and effort data: a review of recent approaches. *Fisheries Research*, 70(2-3), 141–159.
+
+Wood, S.N. (2017). *Generalized Additive Models: An Introduction with R* (2nd ed.). Chapman & Hall/CRC.
